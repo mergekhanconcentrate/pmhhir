@@ -1,0 +1,17 @@
+// 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+// SPDX-License-Identifier: GPL-3.0-only
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { parseUniquesLuaText } from "@pob4agents/game-data";
+
+describe("@pob4agents/importers linear parsing of unique-item Lua", () => {
+  it("parses Lua unique [[...]] blocks linearly", () => {
+    const uniques = parseUniquesLuaText(
+      "return {\n[[Headhunter\nHeavy Belt\nLeague: Nemesis\nImplicits: 1\n+25 to Strength\n+50 to maximum Life\n]]\n}",
+      "Belt",
+    );
+    assert.equal(uniques.length, 1);
+    assert.equal(uniques[0]?.name, "Headhunter");
+    assert.equal(parseUniquesLuaText(`[[${"[[a".repeat(10_000)}`).length, 0);
+  });
+});

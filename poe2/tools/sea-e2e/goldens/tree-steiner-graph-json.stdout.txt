@@ -1,0 +1,19 @@
+# 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+{
+  "ok": true,
+  "game": "poe2",
+  "targetNodeIds": [
+    4
+  ],
+  "connectedTargets": [
+    4
+  ],
+  "unreachableTargets": [],
+  "addedNodeIds": [
+    4
+  ],
+  "totalPoints": 1,
+  "algorithm": "exact_dreyfus_wagner",
+  "mode": "steiner",
+  "topologySource": "offline_graph_file"
+}

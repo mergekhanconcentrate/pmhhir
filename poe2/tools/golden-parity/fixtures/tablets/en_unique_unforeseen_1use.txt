@@ -1,0 +1,13 @@
+# 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+Item Class: Tablet
+Rarity: Unique
+Unforeseen Consequences
+Abyss Tablet
+--------
+Item Level: 82
+--------
+Adds Abysses to a Map (implicit)
+1 use remaining (implicit)
+--------
+Area is overrun by the Abyssal
+Area contains 16 additional Abysses

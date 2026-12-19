@@ -1,0 +1,26 @@
+# 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+packages:
+  - "apps/*"
+  - "packages/*"
+  - "tools/*"
+
+shamefullyHoist: false
+strictPeerDependencies: true
+
+catalog:
+  "@babel/parser": ^8.1.6
+  "@babel/types": ^8.1.6
+  "@biomejs/biome": 2.6.10
+  "@modelcontextprotocol/core": ^2.5.0
+  "@modelcontextprotocol/node": ^2.1.2
+  "@modelcontextprotocol/server": ^2.5.0
+  "@types/node": ^26.6.12
+  esbuild: ^0.28.2
+  koffi: ^3.5.0
+  postject: 1.0.0-alpha.6
+  typescript: ~7.0.2
+  zod: ^4.6.7
+
+allowBuilds:
+  esbuild: true
+  koffi: false

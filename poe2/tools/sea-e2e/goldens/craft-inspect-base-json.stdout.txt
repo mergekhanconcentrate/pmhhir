@@ -1,0 +1,8 @@
+# 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+{
+  "ok": true,
+  "game": "poe2",
+  "mode": "base_pool",
+  "baseType": "Attuned Wand",
+  "ilvl": 82
+}

@@ -1,0 +1,203 @@
+#!/usr/bin/env node
+// 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+// SPDX-License-Identifier: GPL-3.0-only
+import fs from "node:fs";
+import path from "node:path";
+import {
+  type VerifyAffinityCatalogResult,
+  verifyAffinityCatalogOffline,
+} from "./assets/affinity_catalog.js";
+import { resolveDefaultSsotDataDir } from "./assets/emit_ssot.js";
+import {
+  type VerifySoulCoreCatalogResult,
+  verifySoulCoreMetadataCatalog,
+} from "./assets/soul_cores_metadata.js";
+import { readGzJsonFile } from "./assets/ssot_staging.js";
+import { resolveDefaultTrade2MetaDir } from "./assets/trade2_meta_dirs.js";
+import { RuneInstillCatalogDocSchema } from "./common/schemas.js";
+import { parseWithSchema } from "./schemas.js";
+import { compareSnapshots, computeSnapshotFingerprint } from "./trade2/fingerprint.js";
+import { TRADE2_REALMS } from "./types.js";
+
+interface DriftCliArgs {
+  readonly baselineDir: string;
+  readonly candidateDir: string | null;
+  readonly json: boolean;
+  readonly expectDrift: boolean;
+  readonly failOnDrift: boolean;
+  readonly help: boolean;
+}
+
+function parseArgs(argv: readonly string[]): DriftCliArgs {
+  let baselineDir = resolveDefaultTrade2MetaDir();
+  let candidateDir: string | null = null;
+  let json = false;
+  let expectDrift = false;
+  let failOnDrift = false;
+  let help = false;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--help" || arg === "-h") {
+      help = true;
+    } else if (arg === "--json") {
+      json = true;
+    } else if (arg === "--expect-drift") {
+      expectDrift = true;
+    } else if (arg === "--fail-on-drift") {
+      failOnDrift = true;
+    } else if (arg === "--baseline") {
+      const next = argv[i + 1];
+      if (next === undefined || next.startsWith("-")) {
+        throw new Error("Missing directory path after --baseline");
+      }
+      baselineDir = path.resolve(next);
+      i += 1;
+    } else if (arg === "--candidate") {
+      const next = argv[i + 1];
+      if (next === undefined || next.startsWith("-")) {
+        throw new Error("Missing directory path after --candidate");
+      }
+      candidateDir = path.resolve(next);
+      i += 1;
+    } else if (arg !== undefined) {
+      throw new Error(`Unknown argument: ${arg}`);
+    }
+  }
+
+  return { baselineDir, candidateDir, json, expectDrift, failOnDrift, help };
+}
+
+function checkDefaultSoulCoreMetadata(): VerifySoulCoreCatalogResult | null {
+  let dataDir: string;
+  try {
+    dataDir = resolveDefaultSsotDataDir();
+  } catch {
+    return null;
+  }
+  const catalogPath = path.join(dataDir, "rune_instill_catalog.json.gz");
+  if (!fs.existsSync(catalogPath)) {
+    return null;
+  }
+  const catalog = parseWithSchema(
+    RuneInstillCatalogDocSchema,
+    readGzJsonFile(catalogPath, "rune_instill_catalog.json.gz"),
+    "rune_instill_catalog.json.gz",
+  );
+  return verifySoulCoreMetadataCatalog(catalog);
+}
+
+function checkDefaultAffinityCatalog(trade2MetaDir: string): VerifyAffinityCatalogResult | null {
+  let dataDir: string;
+  try {
+    dataDir = resolveDefaultSsotDataDir();
+  } catch {
+    return null;
+  }
+  return verifyAffinityCatalogOffline(dataDir, trade2MetaDir);
+}
+
+export function runDriftCli(argv: readonly string[]): number {
+  let args: DriftCliArgs;
+  try {
+    args = parseArgs(argv);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`check-drift argument error: ${msg}`);
+    return 1;
+  }
+
+  if (args.help) {
+    console.log(
+      [
+        "Usage: check-drift [--baseline <dir>] [--candidate <dir>] [--json] [--fail-on-drift] [--expect-drift]",
+        "",
+        "Offline Trade2 metadata structural fingerprint & schema-drift detector.",
+        "Without --candidate, prints the baseline fingerprint and verifies 0 broken semantic intents.",
+        "With --candidate, compares baseline vs candidate across intl/tw/cn realms.",
+      ].join("\n"),
+    );
+    return 0;
+  }
+
+  if (args.candidateDir === null) {
+    const fp = computeSnapshotFingerprint(args.baselineDir);
+    const soulCoreCheck = checkDefaultSoulCoreMetadata();
+    const affinityCheck =
+      path.resolve(args.baselineDir) === path.resolve(resolveDefaultTrade2MetaDir())
+        ? checkDefaultAffinityCatalog(args.baselineDir)
+        : null;
+    if (args.json) {
+      console.log(
+        JSON.stringify(
+          {
+            ...fp,
+            ...(soulCoreCheck !== null ? { soulCoreMetadata: soulCoreCheck } : {}),
+            ...(affinityCheck !== null ? { affinityCatalog: affinityCheck } : {}),
+          },
+          null,
+          2,
+        ),
+      );
+    } else {
+      console.log(`TRADE2 SNAPSHOT FINGERPRINT: ${fp.overallSha256}`);
+      for (const realm of TRADE2_REALMS) {
+        const r = fp.realms[realm];
+        console.log(
+          `  ${realm}: sha=${r.sha256.slice(0, 12)} leagues=${r.leaguesCount} bases=${r.tabletBases.length} stats=${r.totalStats}`,
+        );
+      }
+      console.log(`  brokenIntents: ${fp.brokenIntents.length}`);
+      if (soulCoreCheck !== null) {
+        console.log(
+          `  soulCoreMetadata: ${soulCoreCheck.entryCount}/${soulCoreCheck.runeCount} ok=${soulCoreCheck.ok}`,
+        );
+      }
+      if (affinityCheck !== null) {
+        console.log(
+          `  affinityCatalog: ${affinityCheck.entryCount} (intl=${affinityCheck.intlMatchedCount}/cn=${affinityCheck.cnMatchedCount}/tw=${affinityCheck.twMatchedCount}) ok=${affinityCheck.ok}`,
+        );
+      }
+    }
+    if (soulCoreCheck !== null && !soulCoreCheck.ok) {
+      for (const v of soulCoreCheck.violations) {
+        console.error(`soulCoreMetadata drift violation: ${v}`);
+      }
+      return 1;
+    }
+    if (affinityCheck !== null && !affinityCheck.ok) {
+      for (const v of affinityCheck.violations) {
+        console.error(`affinityCatalog drift violation: ${v}`);
+      }
+      return 1;
+    }
+    return fp.brokenIntents.length === 0 ? 0 : 1;
+  }
+
+  const report = compareSnapshots(args.baselineDir, args.candidateDir);
+  if (args.json) {
+    console.log(JSON.stringify(report, null, 2));
+  } else {
+    console.log(
+      `TRADE2 DRIFT CHECK: drifted=${report.drifted} newlyBrokenIntents=${report.newlyBrokenIntents.length}`,
+    );
+    for (const realm of TRADE2_REALMS) {
+      const diff = report.realms[realm];
+      console.log(
+        `  ${realm}: changed=${diff.changed} removedBases=${diff.removedTabletBases.length} removedStats=${diff.removedStatIds.length}`,
+      );
+    }
+  }
+
+  if (args.expectDrift && !report.drifted) {
+    return 1;
+  }
+  if (args.failOnDrift && report.drifted) {
+    return 1;
+  }
+  return 0;
+}
+
+if (import.meta.main) {
+  process.exitCode = runDriftCli(process.argv.slice(2));
+}

@@ -1,0 +1,21 @@
+# 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+{
+  "ok": false,
+  "game": "poe2",
+  "errorKind": "SchemaValidationError",
+  "code": "POE2-MEMORY-INVALID",
+  "error": "Promotion evidence is missing command, metric, before, after, delta, rev, statsDigest, patch, treeVersion.",
+  "details": {
+    "missing": [
+      "command",
+      "metric",
+      "before",
+      "after",
+      "delta",
+      "rev",
+      "statsDigest",
+      "patch",
+      "treeVersion"
+    ]
+  }
+}

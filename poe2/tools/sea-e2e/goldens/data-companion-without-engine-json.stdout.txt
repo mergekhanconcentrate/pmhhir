@@ -1,0 +1,15 @@
+# 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+{
+  "ok": true,
+  "game": "poe2",
+  "kind": "companion",
+  "query": "Wolf",
+  "realm": "intl",
+  "warnings": [
+    "Spectres.lua not found in configured PoB2 engine directory; run 'pob2 bootstrap', pass '--engine-dir <dir>' (or set POB2_ENGINE_DIR), or pass '--spectres-lua <file>' for full 619 companion lookup."
+  ],
+  "missingTranslations": [],
+  "count": 0,
+  "items": [],
+  "r05Disclosure": "R-05: Factual spirit cost, skills, and spawn areas only; random rare beast aura scoring is intentionally not fabricated."
+}

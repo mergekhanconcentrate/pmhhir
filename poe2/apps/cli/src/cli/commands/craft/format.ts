@@ -1,0 +1,217 @@
+// 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+// SPDX-License-Identifier: GPL-3.0-only
+import {
+  type BasePoolInspectionReport,
+  type CraftPlan,
+  type InspectedMod,
+  type ItemInspectionReport,
+  isOmenOfPutrefactionItem,
+  type SweetspotReport,
+} from "@pob4agents/craft";
+import type { AffinityAuditResult } from "@pob4agents/schema";
+
+export function formatBasePoolMarkdown(baseReport: BasePoolInspectionReport): string {
+  const lines: string[] = [
+    `### PoE2 ${baseReport.patch} Base Pool — ${baseReport.baseType} (\`${baseReport.baseSlug}\`, ilvl ${baseReport.ilvl})`,
+    `- Category: ${baseReport.itemCategory} | Slots: ${baseReport.maxPrefixes}P/${baseReport.maxSuffixes}S | Measured weights: ${baseReport.hasMeasuredWeights}`,
+    `- Families: ${baseReport.outcomesReport.familyCount} | Total weight: ${baseReport.outcomesReport.totalPoolWeight}`,
+  ];
+  for (const w of baseReport.warnings) {
+    lines.push(`- [Warning] ${w}`);
+  }
+  return lines.join("\n");
+}
+
+export function serializeInspectionReport(rep: ItemInspectionReport): Record<string, unknown> {
+  return {
+    patch: rep.patch,
+    realmHint: rep.realmHint,
+    itemCategory: rep.itemCategory,
+    rarity: rep.rarity,
+    itemName: rep.itemName,
+    baseType: rep.baseType,
+    baseSlug: rep.baseSlug,
+    ilvl: rep.ilvl,
+    quality: rep.quality,
+    catalystTag: rep.catalystTag,
+    usesRemaining: rep.usesRemaining,
+    corrupted: rep.corrupted,
+    sanctified: rep.sanctified,
+    existingRunes: rep.existingRunes,
+    socketBoundRunes: rep.socketBoundRunes,
+    replaceableRuneSockets: rep.replaceableRuneSockets,
+    maxPrefixes: rep.maxPrefixes,
+    maxSuffixes: rep.maxSuffixes,
+    openPrefixes: rep.openPrefixes,
+    openSuffixes: rep.openSuffixes,
+    ...(rep.unknownAffixes.length > 0 ? { openTotal: rep.openTotal } : {}),
+    prefixes: rep.prefixes,
+    suffixes: rep.suffixes,
+    ...(rep.unknownAffixes.length > 0 ? { unknownAffixes: rep.unknownAffixes } : {}),
+    implicits: rep.implicits,
+    ...(rep.affinities.length > 0 ? { affinities: rep.affinities } : {}),
+    craftedModCount: rep.craftedModCount,
+    craftedSlot: {
+      count: rep.craftedModCount,
+      max: 1,
+      occupied: rep.craftedModCount >= 1,
+    },
+    desecratedModCount: rep.desecratedModCount,
+    fracturedCraftedLocked: rep.fracturedCraftedLocked,
+    isLegal055: rep.isLegal055,
+    legalityIssues: rep.legalityIssues,
+    warnings: rep.warnings,
+    structuredWarnings: rep.structuredWarnings,
+    staleBaseWarning: rep.staleBaseWarning,
+    boundaryDisclosure: rep.boundaryDisclosure,
+    whittlingPreview: rep.whittlingPreview,
+  };
+}
+
+function formatModBullet(mod: InspectedMod): string {
+  if (mod.affinity !== undefined) {
+    return `  - [Affinity:${mod.affinity.tier} ${mod.affinity.statId}] ${mod.rawText}`;
+  }
+  return `  - [T${mod.displayTier} ${mod.sourcePool}] ${mod.rawText}`;
+}
+
+export function formatInspectMarkdown(
+  rep: ItemInspectionReport,
+  affinityAudit?: AffinityAuditResult | null,
+): string {
+  const isPutrefaction = isOmenOfPutrefactionItem({
+    rarity: rep.rarity,
+    corrupted: rep.corrupted,
+    totalExplicitMods: rep.prefixes.length + rep.suffixes.length + rep.unknownAffixes.length,
+    maxTotalExplicitMods: rep.maxPrefixes + rep.maxSuffixes,
+    desecratedModCount: rep.desecratedModCount,
+  });
+  const desecratedDisplay =
+    rep.rarity === "UNIQUE"
+      ? rep.desecratedModCount > 0
+        ? `${rep.desecratedModCount} (unique intrinsic)`
+        : "0"
+      : isPutrefaction
+        ? `${rep.desecratedModCount}/${rep.maxPrefixes + rep.maxSuffixes} (Omen of Putrefaction)`
+        : `${rep.desecratedModCount}/1`;
+  const openSlotsDisplay =
+    rep.rarity !== "UNIQUE" &&
+    rep.unknownAffixes.length > 0 &&
+    rep.openTotal > rep.openPrefixes + rep.openSuffixes
+      ? `${rep.openPrefixes}P / ${rep.openSuffixes}S (${rep.openTotal} total open, ${rep.unknownAffixes.length} unknown-side)`
+      : `${rep.openPrefixes}P / ${rep.openSuffixes}S`;
+  const lines: string[] = [
+    `### PoE2 ${rep.patch} Item Inspection — ${rep.itemName} (${rep.baseType}, \`${rep.baseSlug}\`, ilvl ${rep.ilvl})`,
+    `- Rarity: ${rep.rarity} | Open slots: ${openSlotsDisplay} | Legal(0.5.5+): ${rep.isLegal055}`,
+    `- Crafted: ${rep.craftedModCount}/1 | Desecrated: ${desecratedDisplay} | Fractured-Crafted lock: ${rep.fracturedCraftedLocked}`,
+  ];
+  if (rep.existingRunes.length > 0) {
+    const boundSet = new Set(rep.socketBoundRunes.map((r) => r.toLowerCase()));
+    const formattedRunes = rep.existingRunes.map((r) =>
+      boundSet.has(r.toLowerCase()) ? `${r} [插槽绑定、不可覆盖]` : r,
+    );
+    const replText =
+      rep.replaceableRuneSockets !== null ? ` | 可替换孔: ${rep.replaceableRuneSockets}` : "";
+    lines.push(`- Socketed Runes: ${formattedRunes.join(", ")}${replText}`);
+  }
+  if (rep.prefixes.length > 0) {
+    lines.push("- Prefixes:");
+    for (const p of rep.prefixes) {
+      lines.push(formatModBullet(p));
+    }
+  }
+  if (rep.suffixes.length > 0) {
+    lines.push("- Suffixes:");
+    for (const s of rep.suffixes) {
+      lines.push(formatModBullet(s));
+    }
+  }
+  if (rep.unknownAffixes.length > 0) {
+    if (rep.rarity === "UNIQUE") {
+      lines.push("- Unique Modifiers:");
+      for (const u of rep.unknownAffixes) {
+        const tag = u.isDesecrated ? "unique/desecrated" : "unique";
+        lines.push(`  - [${tag}] ${u.rawText}`);
+      }
+    } else {
+      lines.push("- Unknown-side Modifiers:");
+      for (const u of rep.unknownAffixes) {
+        lines.push(`  - [unknown] ${u.rawText}`);
+      }
+    }
+  }
+  if (rep.affinities.length > 0) {
+    lines.push("- Affinities:");
+    const evalByStatId = new Map(
+      (affinityAudit?.affinities ?? []).map((entry) => [entry.statId, entry]),
+    );
+    for (const aff of rep.affinities) {
+      const live = evalByStatId.get(aff.statId);
+      const livePart =
+        live !== undefined
+          ? ` | Build: ${live.matchedSlotCount} items -> tier ${live.unlockedThreshold}/${live.maxThreshold}${live.nextThreshold !== null ? ` (next ${live.nextThreshold}, missing ${live.missingForNext})` : " (MAX)"}`
+          : "";
+      lines.push(
+        `  - ${aff.nameEn} (\`${aff.statId}\`, ${aff.tier}, Tag: ${aff.requiredTags.join("/")}, max ${aff.maxThreshold})${livePart}`,
+      );
+      if (live !== undefined && live.matchedSlots.length > 0) {
+        lines.push(
+          `    - Matched slots: ${live.matchedSlots.map((s) => `${s.slotName} (${s.matchedModLine})`).join("; ")}`,
+        );
+      }
+      const thrSummary = aff.thresholds.map((t) => `[${t.minItems}] ${t.effectCn}`).join(" | ");
+      lines.push(`    - Thresholds: ${thrSummary}`);
+    }
+    for (const c of affinityAudit?.conflicts ?? []) {
+      lines.push(`  - [${c.severity.toUpperCase()} CONFLICT] ${c.message}`);
+    }
+  }
+  for (const issue of rep.legalityIssues) {
+    lines.push(`- [Legality] ${issue}`);
+  }
+  for (const w of rep.warnings) {
+    lines.push(`- [Warning] ${w}`);
+  }
+  return lines.join("\n");
+}
+
+export function formatCraftPlanMarkdown(
+  plan: CraftPlan,
+  title: string,
+  extraWarnings: readonly string[] = [],
+): string {
+  const divPart = plan.expectedCostDiv !== null ? ` (~${plan.expectedCostDiv.toFixed(2)} Div)` : "";
+  const lines: string[] = [
+    `### ${title} [PoE2 ${plan.patch}] — ${plan.baseType} (\`${plan.baseSlug}\`, ilvl ${plan.ilvl})`,
+    `- Targets: ${plan.targets.join(", ")}`,
+    `- Recommendation: \`${plan.recommendation}\` | Confidence: \`${plan.weightConfidence}\``,
+    `- Expected cost: **${plan.expectedCostEx.toFixed(1)} Ex**${divPart} | P50=${plan.p50CostEx.toFixed(1)} / P80=${plan.p80CostEx.toFixed(1)} / P95=${plan.p95CostEx.toFixed(1)} Ex | Restart=${(plan.restartRate * 100).toFixed(1)}% (MDP ${plan.mdpStatesSolved} states / ${plan.mdpIterations} iters)`,
+  ];
+  for (const step of plan.policySteps) {
+    const omens = step.omens.length > 0 ? ` + ${step.omens.join(" + ")}` : "";
+    lines.push(
+      `  ${step.stepIndex}. [${step.stage}] ${step.action}${omens} (${step.stepCostEx.toFixed(2)} Ex, ${(step.hitProbability * 100).toFixed(2)}%) — ${step.goal}`,
+    );
+  }
+  const seen = new Set<string>();
+  for (const w of [...plan.warnings, ...extraWarnings]) {
+    if (w.length > 0 && !seen.has(w)) {
+      seen.add(w);
+      lines.push(`- [Note] ${w}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+export function formatSweetspotMarkdown(report: SweetspotReport): string {
+  const lines: string[] = [
+    `### PoE2 ${report.patch} ilvl Sweetspot — ${report.baseType} (\`${report.baseSlug}\`, lever=${report.lever})`,
+    `- Optimal ilvl window: **${report.optimalMinIlvl}..${report.optimalMaxIlvl}** (minLegal=${report.minLegalIlvl}, baseline=${report.baselineIlvl})`,
+    `- Hit probability: ${(report.optimalCombinedHitProb * 100).toFixed(3)}% vs baseline ${(report.baselineCombinedHitProb * 100).toFixed(3)}% (gain ${report.relativeGainPct >= 0 ? "+" : ""}${report.relativeGainPct.toFixed(2)}%, saved weight ${report.weightSavedVsBaseline})`,
+    `- Reforge 3-to-1: ${report.reforgeNote}`,
+  ];
+  for (const w of report.warnings) {
+    lines.push(`- [Warning] ${w}`);
+  }
+  return lines.join("\n");
+}

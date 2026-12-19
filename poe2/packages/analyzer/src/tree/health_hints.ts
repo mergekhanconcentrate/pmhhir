@@ -1,0 +1,238 @@
+// 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+// SPDX-License-Identifier: GPL-3.0-only
+import fs from "node:fs";
+import { isRecord, readOptionalNumber } from "@pob4agents/core";
+import { callEvalNodePaths, findTreeLua } from "@pob4agents/lua-bridge";
+import {
+  computeTreeHealthHints,
+  DEFAULT_PRUNE_EVAL_CAP,
+  evaluatePoe2PruneGuardrails,
+  type TreeGraph,
+  type TreeHealthHints,
+} from "@pob4agents/solvers";
+import { topologyToTreeGraph } from "../jewel/solver_graph.js";
+import { discoverRuntimeTreeTopology, parseTreeTopologyFromLua } from "../jewel/topology.js";
+import type { AnalyzerWorker } from "../worker_adapter.js";
+
+interface CachedDiskTreeGraph {
+  readonly stamp: string;
+  readonly graph: TreeGraph;
+}
+
+const diskTreeGraphCache = new Map<string, CachedDiskTreeGraph>();
+
+function loadCachedDiskTreeGraph(
+  engineDir: string | undefined,
+  treeVersion: string | undefined,
+  treeLuaText?: string | undefined,
+): TreeGraph | undefined {
+  if (treeLuaText !== undefined && treeLuaText.length > 0) {
+    return topologyToTreeGraph(parseTreeTopologyFromLua(treeLuaText, treeVersion ?? "runtime"))
+      .graph;
+  }
+  if (engineDir === undefined || engineDir.trim().length === 0) {
+    return undefined;
+  }
+  const found = findTreeLua(engineDir, treeVersion);
+  if (found === null) {
+    return undefined;
+  }
+  let stamp = "missing";
+  try {
+    const st = fs.statSync(found.filePath);
+    stamp = `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return undefined;
+  }
+  const cached = diskTreeGraphCache.get(found.filePath);
+  if (cached !== undefined && cached.stamp === stamp) {
+    return cached.graph;
+  }
+  try {
+    const text = fs.readFileSync(found.filePath, "utf8");
+    const graph = topologyToTreeGraph(parseTreeTopologyFromLua(text, found.version)).graph;
+    diskTreeGraphCache.set(found.filePath, { stamp, graph });
+    return graph;
+  } catch {
+    return undefined;
+  }
+}
+
+export function extractEmptySocketIdsFromTreeState(
+  treeState: Readonly<Record<string, unknown>>,
+  allocatedNodes: readonly number[],
+): number[] {
+  const rawSockets = Array.isArray(treeState.sockets) ? treeState.sockets : [];
+  if (rawSockets.length === 0) {
+    return [];
+  }
+  const allocSet = new Set<number>(allocatedNodes);
+  const emptyIds: number[] = [];
+  for (const s of rawSockets) {
+    if (!isRecord(s) || s.charm === true) {
+      continue;
+    }
+    const nid = readOptionalNumber(s, "nodeId");
+    if (nid === undefined || !allocSet.has(Math.trunc(nid))) {
+      continue;
+    }
+    const itemId = readOptionalNumber(s, "itemId") ?? 0;
+    if (itemId <= 0) {
+      emptyIds.push(Math.trunc(nid));
+    }
+  }
+  emptyIds.sort((a, b) => a - b);
+  return emptyIds;
+}
+
+export function extractAlternateStartIdsFromTreeState(
+  treeState: Readonly<Record<string, unknown>>,
+): ReadonlySet<number> | undefined {
+  const raw = treeState.alternateClassStartNodes;
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return undefined;
+  }
+  const out = new Set<number>();
+  for (const id of raw) {
+    if (typeof id === "number" && Number.isFinite(id) && id > 0) {
+      out.add(Math.trunc(id));
+    }
+  }
+  return out.size > 0 ? out : undefined;
+}
+
+export interface ResolveTreeHealthHintsInput {
+  readonly treeState: Readonly<Record<string, unknown>>;
+  readonly allocatedNodes: readonly number[];
+  readonly points?: Readonly<Record<string, unknown>> | undefined;
+  readonly stats?: Readonly<Record<string, unknown>> | undefined;
+  readonly protectedNodeIds?: ReadonlySet<number> | undefined;
+  readonly engineDir?: string | undefined;
+  readonly treeVersion?: string | undefined;
+  readonly treeLuaText?: string | undefined;
+  readonly graphOverride?: TreeGraph | undefined;
+}
+
+export function resolveTreeHealthHints(input: ResolveTreeHealthHintsInput): TreeHealthHints {
+  const emptySocketIds = extractEmptySocketIdsFromTreeState(input.treeState, input.allocatedNodes);
+  const alternateStartNodeIds = extractAlternateStartIdsFromTreeState(input.treeState);
+  const graph =
+    input.graphOverride ??
+    loadCachedDiskTreeGraph(input.engineDir, input.treeVersion, input.treeLuaText);
+  return computeTreeHealthHints({
+    points: input.points,
+    allocatedNodes: input.allocatedNodes,
+    graph,
+    emptySocketIds,
+    stats: input.stats,
+    protectedNodeIds: input.protectedNodeIds,
+    ...(alternateStartNodeIds !== undefined ? { alternateStartNodeIds } : {}),
+  });
+}
+
+export async function resolveTreeHealthHintsLive(
+  worker: AnalyzerWorker,
+  input: ResolveTreeHealthHintsInput,
+): Promise<TreeHealthHints> {
+  const emptySocketIds = extractEmptySocketIdsFromTreeState(input.treeState, input.allocatedNodes);
+  const alternateStartNodeIds = extractAlternateStartIdsFromTreeState(input.treeState);
+  let graph =
+    input.graphOverride ??
+    loadCachedDiskTreeGraph(input.engineDir, input.treeVersion, input.treeLuaText);
+  const diskGraph = graph;
+  if (
+    input.graphOverride === undefined &&
+    input.treeLuaText === undefined &&
+    worker.getCaps().treeTopology === true &&
+    (diskGraph === undefined || input.allocatedNodes.some((id) => !diskGraph.nodes.has(id)))
+  ) {
+    try {
+      const topology = await discoverRuntimeTreeTopology(worker, {
+        engineDir: input.engineDir ?? worker.engineDir,
+        treeVersion: input.treeVersion,
+      });
+      if (topology.nodes.size > 0) {
+        graph = topologyToTreeGraph(topology).graph;
+      }
+    } catch {
+      // Keep disk graph fallback when runtime topology lookup fails.
+    }
+  }
+
+  let stats = input.stats;
+  if (stats === undefined) {
+    try {
+      const statsRes = await worker.call("get_stats", {});
+      const rec = isRecord(statsRes.stats) ? statsRes.stats : statsRes;
+      if (Object.keys(rec).length > 0) {
+        stats = rec;
+      }
+    } catch {
+      stats = undefined;
+    }
+  }
+
+  const prelim = computeTreeHealthHints({
+    points: input.points,
+    allocatedNodes: input.allocatedNodes,
+    graph,
+    emptySocketIds,
+    stats,
+    protectedNodeIds: input.protectedNodeIds,
+    ...(alternateStartNodeIds !== undefined ? { alternateStartNodeIds } : {}),
+  });
+
+  if (
+    graph === undefined ||
+    prelim.deadTwigIds.length === 0 ||
+    worker.getCaps().evalNodePaths !== true
+  ) {
+    return prelim;
+  }
+
+  const twigCandidates = prelim.deadTwigIds.slice(0, DEFAULT_PRUNE_EVAL_CAP);
+  try {
+    const evalRes = await callEvalNodePaths(
+      worker,
+      {
+        candidates: twigCandidates.map((id) => ({
+          key: `rm:${id}`,
+          mode: "remove" as const,
+          nodeIds: [id],
+        })),
+      },
+      30_000,
+    );
+    const protectedIds = new Set<number>(input.protectedNodeIds ?? []);
+    const byKey = new Map(evalRes.results.map((r) => [r.key, r]));
+    for (const id of twigCandidates) {
+      const row = byKey.get(`rm:${id}`);
+      if (row === undefined || row.error !== undefined || row.outputStats === undefined) {
+        continue;
+      }
+      if (!evaluatePoe2PruneGuardrails(evalRes.baseStats, row.outputStats, 1).safe) {
+        protectedIds.add(id);
+      }
+    }
+    const effectiveStats =
+      stats !== undefined
+        ? stats
+        : Object.keys(evalRes.baseStats).length > 0
+          ? evalRes.baseStats
+          : undefined;
+    if (protectedIds.size > (input.protectedNodeIds?.size ?? 0) || effectiveStats !== stats) {
+      return computeTreeHealthHints({
+        points: input.points,
+        allocatedNodes: input.allocatedNodes,
+        graph,
+        emptySocketIds,
+        stats: effectiveStats,
+        protectedNodeIds: protectedIds,
+        ...(alternateStartNodeIds !== undefined ? { alternateStartNodeIds } : {}),
+      });
+    }
+  } catch {
+    // Keep pure-graph hints when live eval_node_paths is unavailable or fails.
+  }
+  return prelim;
+}

@@ -1,0 +1,12 @@
+# 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+{
+  "ok": true,
+  "game": "poe2",
+  "short": "Greed",
+  "legacyName": "Distilled Greed",
+  "liveName": "Diluted Liquid Greed",
+  "tierLevel": 1,
+  "zhCn": "稀释的液化贪婪",
+  "zhTw": "稀釋的液態貪婪",
+  "radiusJewel": false
+}

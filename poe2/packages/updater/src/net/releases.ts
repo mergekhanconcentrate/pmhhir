@@ -1,0 +1,213 @@
+// 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+// SPDX-License-Identifier: GPL-3.0-only
+import {
+  compareSemver,
+  isRecord,
+  parseSemverTuple,
+  RELEASES_URL,
+  readOptionalString,
+} from "@pob4agents/core";
+import { isProgrammingError } from "@pob4agents/platform";
+import {
+  METADATA_FETCH_TIMEOUT_MS,
+  POB2_CHANNEL_JSON_URL,
+  POB2_DOWNLOAD_BASE,
+  POB2_GITCODE_CHANNEL_JSON_URL,
+  POB2_GITCODE_DOWNLOAD_BASE,
+  POB2_GITCODE_RELEASES_URL,
+  resolveReleaseSource,
+  rewriteGithubUrl,
+  trimTrailingSlashes,
+} from "../constants.js";
+import { fetchWithRetry, type SleepFn } from "./download_throttle.js";
+import { type GitCodeWaiter, withGitCodeWait } from "./gitcode_wait.js";
+import { resolveHttpFetcher } from "./http_fetch.js";
+import type { HttpFetcher, HttpFetchResponse } from "./http_types.js";
+import {
+  extractHeaderSignature,
+  type SignatureVerificationResult,
+  verifyManifestSignature,
+} from "./signature.js";
+
+const METADATA_RETRY_ATTEMPTS = 3;
+const METADATA_BACKOFF_BASE_MS = 200;
+
+export interface ReleaseFetchOptions {
+  readonly fetcher?: HttpFetcher | undefined;
+  readonly mirror?: string | null | undefined;
+  readonly source?: string | null | undefined;
+  readonly env?: Readonly<NodeJS.ProcessEnv> | undefined;
+  readonly proxy?: string | null | undefined;
+  readonly timeoutMs?: number | undefined;
+  readonly signal?: AbortSignal | undefined;
+  readonly maxAttempts?: number | undefined;
+  readonly baseBackoffMs?: number | undefined;
+  readonly sleep?: SleepFn | undefined;
+  /** Explicit commands pass one; without it a GitCode 403 is an answer at once. */
+  readonly gitcodeWait?: GitCodeWaiter | undefined;
+}
+
+export function decodeResponseText(resp: HttpFetchResponse): string {
+  return Buffer.from(resp.body).toString("utf8");
+}
+
+export function isNewerReleaseVersion(candidate: string, current: string): boolean {
+  if (parseSemverTuple(candidate) === null || parseSemverTuple(current) === null) {
+    return false;
+  }
+  return compareSemver(candidate, current) > 0;
+}
+
+export function releasesPageUrl(
+  options: {
+    readonly source?: string | null | undefined;
+    readonly env?: Readonly<NodeJS.ProcessEnv> | undefined;
+  } = {},
+): string {
+  return resolveReleaseSource(options.source, options.env) === "gitcode"
+    ? POB2_GITCODE_RELEASES_URL
+    : RELEASES_URL;
+}
+
+function appendCacheBustQuery(rawUrl: string, cacheBust: string): string {
+  const hashIdx = rawUrl.indexOf("#");
+  const base = hashIdx >= 0 ? rawUrl.slice(0, hashIdx) : rawUrl;
+  const hash = hashIdx >= 0 ? rawUrl.slice(hashIdx) : "";
+  const sep = base.includes("?") ? "&" : "?";
+  return `${base}${sep}t=${encodeURIComponent(cacheBust)}${hash}`;
+}
+
+export function channelJsonUrl(
+  options: {
+    readonly source?: string | null | undefined;
+    readonly mirror?: string | null | undefined;
+    readonly env?: Readonly<NodeJS.ProcessEnv> | undefined;
+    readonly gitcodeChannelUrl?: string | undefined;
+    readonly cacheBust?: string | number | undefined;
+  } = {},
+): string {
+  const effSource = resolveReleaseSource(options.source, options.env);
+  if (effSource === "gitcode") {
+    const custom = options.gitcodeChannelUrl?.trim();
+    const baseUrl = custom && custom.length > 0 ? custom : POB2_GITCODE_CHANNEL_JSON_URL;
+    const stamp =
+      options.cacheBust !== undefined
+        ? String(options.cacheBust)
+        : String(Math.floor(Date.now() / 1000));
+    return appendCacheBustQuery(baseUrl, stamp);
+  }
+  return rewriteGithubUrl(POB2_CHANNEL_JSON_URL, options.mirror, options.env);
+}
+
+export function assetUrl(
+  tag: string,
+  name: string,
+  options: {
+    readonly source?: string | null | undefined;
+    readonly mirror?: string | null | undefined;
+    readonly env?: Readonly<NodeJS.ProcessEnv> | undefined;
+    readonly gitcodeDownloadBase?: string | undefined;
+  } = {},
+): string {
+  const effSource = resolveReleaseSource(options.source, options.env);
+  if (effSource === "gitcode") {
+    const custom =
+      options.gitcodeDownloadBase !== undefined
+        ? trimTrailingSlashes(options.gitcodeDownloadBase.trim())
+        : "";
+    const base = custom.length > 0 ? custom : POB2_GITCODE_DOWNLOAD_BASE;
+    return `${base}/${tag}/${name}`;
+  }
+  return rewriteGithubUrl(`${POB2_DOWNLOAD_BASE}/${tag}/${name}`, options.mirror, options.env);
+}
+
+/**
+ * Resolve latest stable `poe2-vX.Y.Z` tag via static `bucket/pob2.json`
+ * (GitHub or GitCode channel discovery; does not rely on `/releases/latest` redirects).
+ */
+export async function latestReleaseTag(options: ReleaseFetchOptions = {}): Promise<string | null> {
+  const fetcher = withGitCodeWait(resolveHttpFetcher(options), options.gitcodeWait);
+  const url = channelJsonUrl({
+    source: options.source,
+    mirror: options.mirror,
+    env: options.env,
+  });
+  try {
+    const resp = await fetchWithRetry(
+      url,
+      { timeoutMs: options.timeoutMs ?? METADATA_FETCH_TIMEOUT_MS, signal: options.signal },
+      {
+        fetcher,
+        label: "bucket/pob2.json",
+        rejectEmptyBody: true,
+        retryOnTransportError: false,
+        retryOnHttpStatus: false,
+        signal: options.signal,
+        maxAttempts: options.maxAttempts ?? METADATA_RETRY_ATTEMPTS,
+        baseBackoffMs: options.baseBackoffMs ?? METADATA_BACKOFF_BASE_MS,
+        sleep: options.sleep,
+      },
+    );
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(decodeResponseText(resp));
+    } catch {
+      return null;
+    }
+    if (!isRecord(parsed)) {
+      return null;
+    }
+    const ver = (readOptionalString(parsed, "version") ?? "").trim();
+    if (ver.length === 0 || parseSemverTuple(ver) === null) {
+      return null;
+    }
+    return ver.startsWith("poe2-v") ? ver : `poe2-v${ver.replace(/^v/i, "")}`;
+  } catch (err) {
+    if (isProgrammingError(err)) {
+      throw err;
+    }
+    return null;
+  }
+}
+
+/**
+ * Verify Ed25519 signature metadata on a fetched manifest or archive response.
+ * Checks the `X-Ed25519-Signature` header, else the `<url>.sig` sidecar.
+ * Fail-closed (`SignatureVerificationError`) on invalid/tampered signature or missing required sig.
+ */
+export async function verifyFetchedPayloadSignature(
+  url: string,
+  resp: HttpFetchResponse,
+  fetcher: HttpFetcher,
+  options: {
+    readonly label: string;
+    readonly publicKeys?: readonly string[] | undefined;
+    readonly requireSignature?: boolean | undefined;
+    readonly timeoutMs?: number | undefined;
+  },
+): Promise<SignatureVerificationResult> {
+  const headerSig = extractHeaderSignature(resp.headers);
+  if (headerSig !== null) {
+    return verifyManifestSignature(resp.body, headerSig, {
+      label: options.label,
+      publicKeys: options.publicKeys,
+      requireSignature: options.requireSignature,
+      source: "header",
+    });
+  }
+  let sidecarSig: string | null = null;
+  try {
+    const sigResp = await fetcher(`${url}.sig`, { timeoutMs: options.timeoutMs ?? 5_000 });
+    if (sigResp.status === 200) {
+      sidecarSig = decodeResponseText(sigResp).trim();
+    }
+  } catch {
+    // Missing or unreachable optional .sig sidecar handled below.
+  }
+  return verifyManifestSignature(resp.body, sidecarSig, {
+    label: options.label,
+    publicKeys: options.publicKeys,
+    requireSignature: options.requireSignature,
+    source: "sidecar_sig",
+  });
+}

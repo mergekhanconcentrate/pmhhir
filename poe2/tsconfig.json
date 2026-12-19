@@ -1,0 +1,27 @@
+{
+  "files": [],
+  "references": [
+    { "path": "./packages/schema" },
+    { "path": "./packages/schema/tsconfig.test.json" },
+    { "path": "./packages/core" },
+    { "path": "./packages/core/tsconfig.test.json" },
+    { "path": "./packages/game-data" },
+    { "path": "./packages/game-data/tsconfig.test.json" },
+    { "path": "./packages/craft" },
+    { "path": "./packages/craft/tsconfig.test.json" },
+    { "path": "./packages/solvers" },
+    { "path": "./packages/solvers/tsconfig.test.json" },
+    { "path": "./packages/platform" },
+    { "path": "./packages/lua-bridge" },
+    { "path": "./packages/updater" },
+    { "path": "./packages/importers" },
+    { "path": "./packages/analyzer" },
+    { "path": "./apps/cli" },
+    { "path": "./apps/cookbook" },
+    { "path": "./apps/mcp" },
+    { "path": "./tools/arch-lint" },
+    { "path": "./tools/data-pipeline" },
+    { "path": "./tools/golden-parity" },
+    { "path": "./tools/sea-e2e" }
+  ]
+}
